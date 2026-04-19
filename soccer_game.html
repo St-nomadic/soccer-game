@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>⚽ 축구 게임</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #1a1a2e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Arial', sans-serif;
+      color: white;
+    }
+    h1 { font-size: 2rem; margin-bottom: 10px; text-shadow: 0 0 20px #00ff88; }
+    #scoreboard {
+      display: flex;
+      gap: 40px;
+      font-size: 1.5rem;
+      margin-bottom: 10px;
+      background: rgba(255,255,255,0.1);
+      padding: 10px 30px;
+      border-radius: 20px;
+    }
+    #timer { font-size: 1rem; color: #aaa; margin-bottom: 10px; }
+    canvas {
+      border: 3px solid #00ff88;
+      border-radius: 8px;
+      box-shadow: 0 0 30px rgba(0,255,136,0.3);
+    }
+    #controls {
+      margin-top: 15px;
+      font-size: 0.85rem;
+      color: #aaa;
+      text-align: center;
+      line-height: 1.8;
+    }
+    #message {
+      position: absolute;
+      font-size: 2.5rem;
+      font-weight: bold;
+      color: #FFD700;
+      text-shadow: 0 0 20px #FFD700;
+      display: none;
+      pointer-events: none;
+    }
+    button {
+      margin-top: 15px;
+      padding: 10px 30px;
+      background: #00ff88;
+      color: #1a1a2e;
+      border: none;
+      border-radius: 20px;
+      font-size: 1rem;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:hover { background: #00cc66; }
+  </style>
+</head>
+<body>
+  <h1>⚽ 축구 게임</h1>
+  <div id="scoreboard">
+    <span>🔵 플레이어: <span id="score-player">0</span></span>
+    <span>🔴 컴퓨터: <span id="score-cpu">0</span></span>
+  </div>
+  <div id="timer">남은 시간: <span id="time-left">60</span>초</div>
+  <div id="message"></div>
+  <canvas id="canvas" width="800" height="500"></canvas>
+  <div id="controls">
+    방향키 ← → ↑ ↓ : 이동 &nbsp;|&nbsp; Space : 킥/슛
+  </div>
+  <button id="restartBtn" style="display:none" onclick="restartGame()">다시 시작</button>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const GOAL_W = 12, GOAL_H = 120;
+const PLAYER_R = 18, CPU_R = 18, BALL_R = 12;
+const FIELD_COLOR = '#2d8a4e';
+const LINE_COLOR = 'rgba(255,255,255,0.6)';
+
+let keys = {};
+let scorePlayer = 0, scoreCPU = 0;
+let timeLeft = 60;
+let gameOver = false;
+let kickCooldown = 0;
+let cpuKickCooldown = 0;
+let frameCount = 0;
+
+// Ball
+let ball = { x: W/2, y: H/2, vx: 0, vy: 0, r: BALL_R };
+
+// Player
+let player = { x: 200, y: H/2, vx: 0, vy: 0, r: PLAYER_R, speed: 4, moving: false, facing: 1, legPhase: 0 };
+
+// CPU (AI)
+let cpu = { x: W-200, y: H/2, vx: 0, vy: 0, r: CPU_R, speed: 3.2, moving: false, facing: -1, legPhase: 0 };
+
+function resetPositions() {
+  ball.x = W/2; ball.y = H/2; ball.vx = 0; ball.vy = 0;
+  player.x = 200; player.y = H/2;
+  cpu.x = W-200; cpu.y = H/2;
+  kickCooldown = 30;
+}
+
+// Input
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function circleCollide(a, b) {
+  return dist(a, b) < a.r + b.r;
+}
+
+function kick(entity, target, power) {
+  const d = dist(entity, target);
+  if (d === 0) return;
+  target.vx += ((target.x - entity.x) / d) * power;
+  target.vy += ((target.y - entity.y) / d) * power;
+}
+
+function updatePlayer() {
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft'])  dx -= 1;
+  if (keys['ArrowRight']) dx += 1;
+  if (keys['ArrowUp'])    dy -= 1;
+  if (keys['ArrowDown'])  dy += 1;
+  const len = Math.hypot(dx, dy) || 1;
+  player.moving = (dx !== 0 || dy !== 0);
+  if (player.moving) {
+    player.x += (dx / len) * player.speed;
+    player.y += (dy / len) * player.speed;
+    if (dx !== 0) player.facing = dx > 0 ? 1 : -1;
+    player.legPhase += 0.25;
+  }
+  player.x = Math.max(player.r, Math.min(W - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(H - player.r, player.y));
+
+  if (kickCooldown > 0) kickCooldown--;
+
+  if (keys['Space'] && kickCooldown === 0 && circleCollide(player, ball)) {
+    kick(player, ball, 12);
+    kickCooldown = 20;
+  } else if (circleCollide(player, ball)) {
+    kick(player, ball, 4);
+  }
+}
+
+function updateCPU() {
+  if (cpuKickCooldown > 0) cpuKickCooldown--;
+
+  // AI: 공을 향해 이동, 공을 가지면 플레이어 골대 방향으로 슛
+  const hasBall = circleCollide(cpu, ball);
+  let tx, ty;
+
+  if (hasBall) {
+    // 왼쪽 골대를 향해 슛
+    tx = 0; ty = H/2;
+  } else {
+    // 공을 향해 이동 (약간 앞을 예측)
+    tx = ball.x + ball.vx * 5;
+    ty = ball.y + ball.vy * 5;
+  }
+
+  const dx = tx - cpu.x, dy = ty - cpu.y;
+  const d = Math.hypot(dx, dy) || 1;
+  cpu.moving = d > 2;
+  if (cpu.moving) {
+    cpu.x += (dx / d) * cpu.speed;
+    cpu.y += (dy / d) * cpu.speed;
+    if (Math.abs(dx) > 0.5) cpu.facing = dx > 0 ? 1 : -1;
+    cpu.legPhase += 0.22;
+  }
+  cpu.x = Math.max(cpu.r, Math.min(W - cpu.r, cpu.x));
+  cpu.y = Math.max(cpu.r, Math.min(H - cpu.r, cpu.y));
+
+  if (hasBall && cpuKickCooldown === 0) {
+    // 왼쪽 골대 방향 슛
+    const angle = Math.atan2(H/2 - ball.y, 0 - ball.x) + (Math.random()-0.5)*0.4;
+    ball.vx = Math.cos(angle) * 11;
+    ball.vy = Math.sin(angle) * 11;
+    cpuKickCooldown = 25;
+  } else if (circleCollide(cpu, ball)) {
+    kick(cpu, ball, 3);
+  }
+}
+
+function updateBall() {
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  ball.vx *= 0.97;
+  ball.vy *= 0.97;
+
+  // 위아래 벽
+  if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy *= -0.7; }
+  if (ball.y + ball.r > H) { ball.y = H - ball.r; ball.vy *= -0.7; }
+
+  // 골대 체크
+  const goalTop = H/2 - GOAL_H/2;
+  const goalBot = H/2 + GOAL_H/2;
+  const inGoalY = ball.y > goalTop && ball.y < goalBot;
+
+  // 왼쪽 벽 (CPU 득점)
+  if (ball.x - ball.r < GOAL_W && inGoalY) {
+    scoreCPU++;
+    document.getElementById('score-cpu').textContent = scoreCPU;
+    showGoalMessage('🔴 골!');
+    resetPositions();
+    return;
+  }
+  if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx *= -0.7; }
+
+  // 오른쪽 벽 (플레이어 득점)
+  if (ball.x + ball.r > W - GOAL_W && inGoalY) {
+    scorePlayer++;
+    document.getElementById('score-player').textContent = scorePlayer;
+    showGoalMessage('🔵 골!');
+    resetPositions();
+    return;
+  }
+  if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx *= -0.7; }
+
+  if (Math.abs(ball.vx) < 0.01) ball.vx = 0;
+  if (Math.abs(ball.vy) < 0.01) ball.vy = 0;
+}
+
+let goalMsgTimer = 0;
+function showGoalMessage(msg) {
+  const el = document.getElementById('message');
+  el.textContent = msg;
+  el.style.display = 'block';
+  goalMsgTimer = 90;
+}
+
+function drawField() {
+  // 잔디
+  ctx.fillStyle = FIELD_COLOR;
+  ctx.fillRect(0, 0, W, H);
+
+  // 잔디 줄무늬
+  for (let i = 0; i < 8; i++) {
+    if (i % 2 === 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.06)';
+      ctx.fillRect(i * (W/8), 0, W/8, H);
+    }
+  }
+
+  // 중앙선
+  ctx.strokeStyle = LINE_COLOR;
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(W/2, H); ctx.stroke();
+
+  // 중앙원
+  ctx.beginPath(); ctx.arc(W/2, H/2, 70, 0, Math.PI*2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(W/2, H/2, 4, 0, Math.PI*2);
+  ctx.fillStyle = LINE_COLOR; ctx.fill();
+
+  // 페널티 구역 (왼쪽)
+  ctx.strokeRect(0, H/2 - 100, 120, 200);
+  // 페널티 구역 (오른쪽)
+  ctx.strokeRect(W - 120, H/2 - 100, 120, 200);
+
+  // 골대 (왼쪽)
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(0, H/2 - GOAL_H/2, GOAL_W, GOAL_H);
+  ctx.strokeStyle = 'white'; ctx.lineWidth = 3;
+  ctx.strokeRect(0, H/2 - GOAL_H/2, GOAL_W, GOAL_H);
+
+  // 골대 (오른쪽)
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(W - GOAL_W, H/2 - GOAL_H/2, GOAL_W, GOAL_H);
+  ctx.strokeRect(W - GOAL_W, H/2 - GOAL_H/2, GOAL_W, GOAL_H);
+}
+
+function drawStickman(x, y, shirtColor, hatColor, phase, moving, facing) {
+  const HEAD_R = 9;
+  const BODY_H = 18;
+  const LEG_L = 16;
+  const ARM_L = 12;
+
+  // 그림자
+  ctx.beginPath();
+  ctx.ellipse(x + 2, y + BODY_H/2 + LEG_L + 2, 13, 5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fill();
+
+  const headY = y - HEAD_R - BODY_H/2;
+  const neckY = headY + HEAD_R;
+  const hipY  = neckY + BODY_H;
+
+  // 다리 흔들림 (이동 중일 때만)
+  const swing = moving ? Math.sin(phase) * 0.55 : 0;
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // 왼다리
+  ctx.beginPath();
+  ctx.moveTo(x, hipY);
+  const lKneeX = x - facing * 4 + Math.cos(swing + Math.PI) * 8;
+  const lKneeY = hipY + LEG_L * 0.5;
+  const lFootX = x + Math.cos(swing + Math.PI) * LEG_L * facing;
+  const lFootY = hipY + LEG_L;
+  ctx.quadraticCurveTo(lKneeX, lKneeY, lFootX, lFootY);
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.strokeStyle = shirtColor; ctx.lineWidth = 3; ctx.stroke();
+
+  // 오른다리
+  ctx.beginPath();
+  ctx.moveTo(x, hipY);
+  const rKneeX = x - facing * 4 + Math.cos(swing) * 8;
+  const rKneeY = hipY + LEG_L * 0.5;
+  const rFootX = x + Math.cos(swing) * LEG_L * facing;
+  const rFootY = hipY + LEG_L;
+  ctx.quadraticCurveTo(rKneeX, rKneeY, rFootX, rFootY);
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.strokeStyle = shirtColor; ctx.lineWidth = 3; ctx.stroke();
+
+  // 신발
+  for (const [fx, fy] of [[lFootX, lFootY],[rFootX, rFootY]]) {
+    ctx.beginPath();
+    ctx.ellipse(fx + facing * 3, fy, 5, 3, 0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#222'; ctx.fill();
+  }
+
+  // 몸통 (유니폼)
+  ctx.beginPath();
+  ctx.moveTo(x, neckY);
+  ctx.lineTo(x, hipY);
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 10; ctx.stroke();
+  ctx.strokeStyle = shirtColor; ctx.lineWidth = 8; ctx.stroke();
+
+  // 팔 (이동 시 앞뒤로)
+  const armSwing = moving ? Math.sin(phase + Math.PI) * 0.5 : 0;
+  const midY = neckY + BODY_H * 0.35;
+
+  // 왼팔
+  ctx.beginPath();
+  ctx.moveTo(x, midY);
+  ctx.lineTo(x + Math.cos(armSwing + Math.PI * 0.7) * ARM_L * facing,
+             midY + Math.sin(Math.abs(armSwing)) * ARM_L * 0.6 + ARM_L * 0.4);
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.strokeStyle = shirtColor; ctx.lineWidth = 3; ctx.stroke();
+
+  // 오른팔
+  ctx.beginPath();
+  ctx.moveTo(x, midY);
+  ctx.lineTo(x + Math.cos(armSwing - Math.PI * 0.7) * ARM_L * facing,
+             midY + Math.sin(Math.abs(armSwing + 0.5)) * ARM_L * 0.6 + ARM_L * 0.4);
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.strokeStyle = shirtColor; ctx.lineWidth = 3; ctx.stroke();
+
+  // 머리
+  ctx.beginPath();
+  ctx.arc(x, headY, HEAD_R, 0, Math.PI * 2);
+  ctx.fillStyle = '#f4c08a'; ctx.fill();
+  ctx.strokeStyle = '#c8843a'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // 눈
+  const eyeOffX = facing * 3;
+  ctx.beginPath();
+  ctx.arc(x + eyeOffX, headY - 1, 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#222'; ctx.fill();
+
+  // 유니폼 넘버 (몸통)
+  ctx.fillStyle = 'white';
+  ctx.font = 'bold 7px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(shirtColor === '#1a6fcc' ? '1' : 'AI', x, neckY + BODY_H * 0.5);
+
+  // 머리띠/모자
+  ctx.beginPath();
+  ctx.arc(x, headY, HEAD_R, Math.PI, Math.PI * 2);
+  ctx.strokeStyle = hatColor; ctx.lineWidth = 3; ctx.stroke();
+}
+
+function drawPlayer() {
+  drawStickman(player.x, player.y - 8, '#1a6fcc', '#4af', player.legPhase, player.moving, player.facing);
+}
+
+function drawCPU() {
+  drawStickman(cpu.x, cpu.y - 8, '#cc1a1a', '#f44', cpu.legPhase, cpu.moving, cpu.facing);
+}
+
+function drawBall() {
+  // 그림자
+  ctx.beginPath(); ctx.ellipse(ball.x+3, ball.y+3, ball.r, ball.r*0.5, 0, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+  // 공
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+  const g3 = ctx.createRadialGradient(ball.x-3, ball.y-3, 1, ball.x, ball.y, ball.r);
+  g3.addColorStop(0, '#ffffff'); g3.addColorStop(1, '#999999');
+  ctx.fillStyle = g3; ctx.fill();
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 1; ctx.stroke();
+  // 축구공 패턴 (간단히)
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r * 0.45, 0, Math.PI*2);
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 1; ctx.stroke();
+}
+
+let lastTime = 0;
+let timerInterval = setInterval(() => {
+  if (!gameOver) {
+    timeLeft--;
+    document.getElementById('time-left').textContent = timeLeft;
+    if (timeLeft <= 0) endGame();
+  }
+}, 1000);
+
+function endGame() {
+  gameOver = true;
+  clearInterval(timerInterval);
+  const msg = scorePlayer > scoreCPU ? '🏆 승리!' : scorePlayer < scoreCPU ? '😢 패배...' : '🤝 무승부!';
+  showGoalMessage(msg);
+  document.getElementById('restartBtn').style.display = 'inline-block';
+}
+
+function restartGame() {
+  scorePlayer = 0; scoreCPU = 0; timeLeft = 60; gameOver = false;
+  document.getElementById('score-player').textContent = 0;
+  document.getElementById('score-cpu').textContent = 0;
+  document.getElementById('time-left').textContent = 60;
+  document.getElementById('message').style.display = 'none';
+  document.getElementById('restartBtn').style.display = 'none';
+  resetPositions();
+  timerInterval = setInterval(() => {
+    if (!gameOver) {
+      timeLeft--;
+      document.getElementById('time-left').textContent = timeLeft;
+      if (timeLeft <= 0) endGame();
+    }
+  }, 1000);
+}
+
+function loop(ts) {
+  frameCount++;
+  if (!gameOver) {
+    updatePlayer();
+    updateCPU();
+    updateBall();
+  }
+
+  if (goalMsgTimer > 0) {
+    goalMsgTimer--;
+    if (goalMsgTimer === 0) document.getElementById('message').style.display = 'none';
+  }
+
+  drawField();
+  drawPlayer();
+  drawCPU();
+  drawBall();
+
+  requestAnimationFrame(loop);
+}
+
+resetPositions();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
